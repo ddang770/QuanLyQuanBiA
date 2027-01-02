@@ -1,17 +1,477 @@
 package app.tv5_phienchoi.ui;
 
 import app.tv1_nentang.util.UITheme;
+import app.tv3_banbia.dao.BanBiaDAO;
+import app.tv3_banbia.model.BanBia;
+import app.tv4_dichvu.dao.DichVuDAO;
+import app.tv4_dichvu.model.DichVu;
+import app.tv5_phienchoi.dao.HoaDonDAO;
+import app.tv5_phienchoi.model.ChiTietHD;
+import app.tv5_phienchoi.model.HoaDon;
+import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.GridLayout;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import javax.swing.BorderFactory;
+import javax.swing.DefaultComboBoxModel;
+import javax.swing.JButton;
+import javax.swing.JOptionPane;
+import javax.swing.SpinnerNumberModel;
+import javax.swing.table.DefaultTableModel;
 
 /**
  * TV 5: Màn hình Phiên chơi (Sơ đồ bàn + Mở bàn + Gọi món + Thanh toán).
  * Có file PhienChoiForm.form đi kèm để kéo thả trong NetBeans.
- * (Khung rỗng - TV 5 tự viết code bên trong các hàm TODO)
  */
 public class PhienChoiForm extends javax.swing.JPanel {
+
+    private final HoaDonDAO hoaDonDAO = new HoaDonDAO();
+    private final BanBiaDAO banBiaDAO = new BanBiaDAO();
+    private final DichVuDAO dichVuDAO = new DichVuDAO();
+
+    private List<BanBia> dsBan = new ArrayList<>();
+    private List<DichVu> dsDichVu = new ArrayList<>();
+    private List<ChiTietHD> dsChiTiet = new ArrayList<>();
+
+    private BanBia banDangChon = null;
+    private HoaDon hoaDonHienTai = null;
+    private String tenDNHienTai = "nv01"; // Mặc định dùng tài khoản mẫu khi chạy test riêng
 
     public PhienChoiForm() {
         initComponents();
         UITheme.styleTable(tblChiTiet);
+        // Cho phép chọn số lượng từ 1 đến 99, mặc định là 1
+        spnSoLuong.setModel(new SpinnerNumberModel(1, 1, 99, 1));
+        taiDuLieu();
+    }
+
+    public PhienChoiForm(String tenDNHienTai) {
+        this();
+        setTenDNHienTai(tenDNHienTai);
+    }
+
+    public void setTenDNHienTai(String tenDNHienTai) {
+        if (tenDNHienTai != null && !tenDNHienTai.isBlank()) {
+            this.tenDNHienTai = tenDNHienTai;
+        }
+    }
+
+    /**
+     * Tải lại danh sách bàn và danh sách dịch vụ từ CSDL.
+     */
+    private void taiDuLieu() {
+        String maBanCu = (banDangChon != null) ? banDangChon.getMaBan() : null;
+
+        try {
+            // 1. Lấy danh sách bàn (ưu tiên BanBiaDAO, nếu chưa có code thì dùng HoaDonDAO)
+            dsBan = banBiaDAO.layTatCa();
+            if (dsBan.isEmpty()) {
+                dsBan = hoaDonDAO.layDanhSachBan();
+            }
+
+            // 2. Lấy danh sách dịch vụ (ưu tiên DichVuDAO, nếu chưa có code thì dùng HoaDonDAO)
+            List<DichVu> tatCaDV = dichVuDAO.layTatCa();
+            if (tatCaDV.isEmpty()) {
+                tatCaDV = hoaDonDAO.layDanhSachDichVu();
+            }
+
+            // Chỉ đưa các món đang CON_HANG vào combobox
+            dsDichVu = new ArrayList<>();
+            DefaultComboBoxModel<String> modelDV = new DefaultComboBoxModel<>();
+            for (DichVu dv : tatCaDV) {
+                if (UITheme.DV_CON_HANG.equals(dv.getTrangThai())) {
+                    dsDichVu.add(dv);
+                    String hienThi = dv.getTenDV() + " - " + formatTien(dv.getDonGia())
+                            + " (Còn: " + dv.getSoLuongTon() + ")";
+                    modelDV.addElement(hienThi);
+                }
+            }
+            cboDichVu.setModel(modelDV);
+
+            // 3. Nếu trước đó đang chọn 1 bàn thì chọn lại bàn đó để cập nhật thông tin
+            BanBia banTimThay = null;
+            if (maBanCu != null) {
+                for (BanBia b : dsBan) {
+                    if (b.getMaBan().equals(maBanCu)) {
+                        banTimThay = b;
+                        break;
+                    }
+                }
+            }
+
+            if (banTimThay != null) {
+                chonBan(banTimThay);
+            } else {
+                xoaThongTinBan();
+                veSoDoBan();
+                capNhatTrangThaiNut();
+            }
+
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this,
+                    "Lỗi tải dữ liệu từ CSDL: " + e.getMessage(),
+                    "Lỗi", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    /**
+     * Vẽ lại các nút bàn trong pnlSoDoBan theo danh sách dsBan.
+     */
+    private void veSoDoBan() {
+        pnlSoDoBan.removeAll();
+        pnlSoDoBan.setLayout(new GridLayout(0, 3, 10, 10));
+
+        for (BanBia ban : dsBan) {
+            String text = "<html><center>" + ban.getTenBan()
+                    + "<br>(" + doiTenTrangThai(ban.getTrangThai()) + ")</center></html>";
+            JButton btn = new JButton(text);
+            btn.setFont(UITheme.FONT_BUTTON);
+            btn.setForeground(Color.WHITE);
+            btn.setBackground(layMauTrangThai(ban.getTrangThai()));
+            btn.setFocusPainted(false);
+            btn.setOpaque(true);
+            btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+
+            // Đánh dấu viền đậm cho bàn đang được chọn
+            if (banDangChon != null && ban.getMaBan().equals(banDangChon.getMaBan())) {
+                btn.setBorder(BorderFactory.createLineBorder(UITheme.COLOR_TEXT, 3));
+            } else {
+                btn.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+            }
+
+            btn.addActionListener(e -> chonBan(ban));
+            pnlSoDoBan.add(btn);
+        }
+
+        pnlSoDoBan.revalidate();
+        pnlSoDoBan.repaint();
+    }
+
+    /**
+     * Xử lý khi người dùng bấm chọn 1 bàn trên sơ đồ.
+     */
+    private void chonBan(BanBia ban) {
+        banDangChon = ban;
+        lblBanDangChon.setText(ban.getTenBan() + " (" + ban.getLoaiBan() + ")");
+        lblTrangThaiBan.setText(doiTenTrangThai(ban.getTrangThai()));
+        lblGiaGio.setText(formatTien(ban.getGiaGio()));
+
+        if (UITheme.BAN_DANG_CHOI.equals(ban.getTrangThai())) {
+            try {
+                hoaDonHienTai = hoaDonDAO.layHoaDonDangMoTheoBan(ban.getMaBan());
+                if (hoaDonHienTai != null) {
+                    lblGioBatDau.setText(formatNgayGio(hoaDonHienTai.getGioBatDau()));
+                    dsChiTiet = hoaDonDAO.layChiTietHoaDon(hoaDonHienTai.getMaHD());
+                    doDuLieuBangChiTiet();
+                    capNhatTongTien();
+                } else {
+                    lblGioBatDau.setText("-");
+                    xoaBangVaTien();
+                }
+            } catch (SQLException e) {
+                JOptionPane.showMessageDialog(this,
+                        "Lỗi tải thông tin phiên chơi: " + e.getMessage(),
+                        "Lỗi", JOptionPane.ERROR_MESSAGE);
+            }
+        } else {
+            hoaDonHienTai = null;
+            lblGioBatDau.setText("-");
+            xoaBangVaTien();
+        }
+
+        veSoDoBan();
+        capNhatTrangThaiNut();
+    }
+
+    /**
+     * Đổ danh sách món đã gọi (dsChiTiet) lên bảng tblChiTiet.
+     */
+    private void doDuLieuBangChiTiet() {
+        DefaultTableModel model = (DefaultTableModel) tblChiTiet.getModel();
+        model.setRowCount(0);
+
+        for (ChiTietHD ct : dsChiTiet) {
+            double thanhTien = ct.getSoLuong() * ct.getDonGia();
+            model.addRow(new Object[]{
+                ct.getMaDV(),
+                ct.getTenDV(),
+                ct.getSoLuong(),
+                formatTien(ct.getDonGia()),
+                formatTien(thanhTien)
+            });
+        }
+    }
+
+    /**
+     * Tính và hiển thị tiền bàn, tiền dịch vụ và tổng cộng.
+     */
+    private void capNhatTongTien() {
+        if (banDangChon == null || hoaDonHienTai == null) {
+            lblTienBan.setText("0 đ");
+            lblTienDV.setText("0 đ");
+            lblTongTien.setText("0 đ");
+            return;
+        }
+
+        double tienBan = tinhTienBan(hoaDonHienTai.getGioBatDau(), banDangChon.getGiaGio());
+        double tienDV = tinhTienDichVu();
+        double tongTien = tienBan + tienDV;
+
+        lblTienBan.setText(formatTien(tienBan));
+        lblTienDV.setText(formatTien(tienDV));
+        lblTongTien.setText(formatTien(tongTien));
+    }
+
+    private double tinhTienBan(LocalDateTime gioBatDau, double giaGio) {
+        if (gioBatDau == null) {
+            return 0;
+        }
+        long soPhut = Duration.between(gioBatDau, LocalDateTime.now()).toMinutes();
+        if (soPhut < 1) {
+            soPhut = 1; // Tối thiểu tính 1 phút
+        }
+        return Math.round((soPhut / 60.0) * giaGio);
+    }
+
+    private double tinhTienDichVu() {
+        double tong = 0;
+        for (ChiTietHD ct : dsChiTiet) {
+            tong += ct.getSoLuong() * ct.getDonGia();
+        }
+        return tong;
+    }
+
+    private void xoaThongTinBan() {
+        banDangChon = null;
+        hoaDonHienTai = null;
+        lblBanDangChon.setText("(Chưa chọn bàn)");
+        lblTrangThaiBan.setText("-");
+        lblGioBatDau.setText("-");
+        lblGiaGio.setText("-");
+        xoaBangVaTien();
+    }
+
+    private void xoaBangVaTien() {
+        dsChiTiet = new ArrayList<>();
+        DefaultTableModel model = (DefaultTableModel) tblChiTiet.getModel();
+        model.setRowCount(0);
+        lblTienBan.setText("0 đ");
+        lblTienDV.setText("0 đ");
+        lblTongTien.setText("0 đ");
+    }
+
+    /**
+     * Bật/tắt các nút bấm tùy theo trạng thái của bàn đang chọn.
+     */
+    private void capNhatTrangThaiNut() {
+        if (banDangChon == null) {
+            btnMoBan.setEnabled(false);
+            btnThanhToan.setEnabled(false);
+            btnThemMon.setEnabled(false);
+            btnXoaMon.setEnabled(false);
+            return;
+        }
+
+        boolean laTrong = UITheme.BAN_TRONG.equals(banDangChon.getTrangThai());
+        boolean laDangChoi = UITheme.BAN_DANG_CHOI.equals(banDangChon.getTrangThai()) && hoaDonHienTai != null;
+
+        btnMoBan.setEnabled(laTrong);
+        btnThanhToan.setEnabled(laDangChoi);
+        btnThemMon.setEnabled(laDangChoi);
+        btnXoaMon.setEnabled(laDangChoi);
+    }
+
+    private Color layMauTrangThai(String trangThai) {
+        if (UITheme.BAN_TRONG.equals(trangThai)) {
+            return UITheme.COLOR_BAN_TRONG;
+        }
+        if (UITheme.BAN_DANG_CHOI.equals(trangThai)) {
+            return UITheme.COLOR_BAN_DANG_CHOI;
+        }
+        return UITheme.COLOR_BAN_BAO_TRI;
+    }
+
+    private String doiTenTrangThai(String trangThai) {
+        if (UITheme.BAN_TRONG.equals(trangThai)) {
+            return "Trống";
+        }
+        if (UITheme.BAN_DANG_CHOI.equals(trangThai)) {
+            return "Đang chơi";
+        }
+        if (UITheme.BAN_BAO_TRI.equals(trangThai)) {
+            return "Bảo trì";
+        }
+        return trangThai;
+    }
+
+    private String formatTien(double soTien) {
+        return String.format("%,.0f đ", soTien);
+    }
+
+    private String formatNgayGio(LocalDateTime thoiGian) {
+        if (thoiGian == null) {
+            return "-";
+        }
+        DateTimeFormatter fmt = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+        return thoiGian.format(fmt);
+    }
+
+    private void xuLyThemMon() {
+        if (banDangChon == null || hoaDonHienTai == null) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn bàn đang chơi!");
+            return;
+        }
+        int idx = cboDichVu.getSelectedIndex();
+        if (idx < 0 || idx >= dsDichVu.size()) {
+            JOptionPane.showMessageDialog(this, "Chưa có dịch vụ để chọn!");
+            return;
+        }
+
+        DichVu dv = dsDichVu.get(idx);
+        int soLuong = (int) spnSoLuong.getValue();
+
+        if (soLuong <= 0) {
+            JOptionPane.showMessageDialog(this, "Số lượng phải lớn hơn 0!");
+            return;
+        }
+        if (soLuong > dv.getSoLuongTon()) {
+            JOptionPane.showMessageDialog(this,
+                    "Không đủ tồn kho! " + dv.getTenDV() + " chỉ còn " + dv.getSoLuongTon() + ".",
+                    "Cảnh báo", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        try {
+            boolean ok = hoaDonDAO.goiDichVu(hoaDonHienTai.getMaHD(), dv.getMaDV(), soLuong, dv.getDonGia());
+            if (ok) {
+                spnSoLuong.setValue(1);
+                taiDuLieu();
+            } else {
+                JOptionPane.showMessageDialog(this,
+                        "Không thể thêm món (hết hàng hoặc hóa đơn đã đóng)!",
+                        "Thông báo", JOptionPane.WARNING_MESSAGE);
+            }
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this,
+                    "Lỗi khi gọi dịch vụ: " + e.getMessage(),
+                    "Lỗi", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void xuLyXoaMon() {
+        if (hoaDonHienTai == null) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn bàn đang chơi!");
+            return;
+        }
+        int row = tblChiTiet.getSelectedRow();
+        if (row < 0 || row >= dsChiTiet.size()) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn 1 món trong bảng để xóa!");
+            return;
+        }
+
+        ChiTietHD ct = dsChiTiet.get(row);
+        int chon = JOptionPane.showConfirmDialog(this,
+                "Bạn có chắc muốn xóa món \"" + ct.getTenDV() + "\" (SL: " + ct.getSoLuong() + ")?",
+                "Xác nhận xóa món", JOptionPane.YES_NO_OPTION);
+        if (chon != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        try {
+            boolean ok = hoaDonDAO.xoaMon(hoaDonHienTai.getMaHD(), ct.getMaDV(), ct.getSoLuong());
+            if (ok) {
+                taiDuLieu();
+            } else {
+                JOptionPane.showMessageDialog(this,
+                        "Không thể xóa món!", "Thông báo", JOptionPane.WARNING_MESSAGE);
+            }
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this,
+                    "Lỗi khi xóa món: " + e.getMessage(),
+                    "Lỗi", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void xuLyMoBan() {
+        if (banDangChon == null) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn 1 bàn trống để mở!");
+            return;
+        }
+        if (!UITheme.BAN_TRONG.equals(banDangChon.getTrangThai())) {
+            JOptionPane.showMessageDialog(this, "Chỉ có thể mở bàn đang ở trạng thái Trống!");
+            return;
+        }
+
+        try {
+            boolean ok = hoaDonDAO.moBan(banDangChon.getMaBan(), tenDNHienTai);
+            if (ok) {
+                JOptionPane.showMessageDialog(this, "Mở " + banDangChon.getTenBan() + " thành công!");
+                taiDuLieu();
+            } else {
+                JOptionPane.showMessageDialog(this,
+                        "Không thể mở bàn (bàn không còn trống)!",
+                        "Thông báo", JOptionPane.WARNING_MESSAGE);
+            }
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this,
+                    "Lỗi khi mở bàn: " + e.getMessage(),
+                    "Lỗi", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private void xuLyThanhToan() {
+        if (banDangChon == null || hoaDonHienTai == null) {
+            JOptionPane.showMessageDialog(this, "Vui lòng chọn bàn đang chơi để thanh toán!");
+            return;
+        }
+
+        LocalDateTime gioKetThuc = LocalDateTime.now();
+        long soPhut = Duration.between(hoaDonHienTai.getGioBatDau(), gioKetThuc).toMinutes();
+        if (soPhut < 1) {
+            soPhut = 1;
+        }
+        double tienBan = Math.round((soPhut / 60.0) * banDangChon.getGiaGio());
+        double tienDV = tinhTienDichVu();
+        double tongTien = tienBan + tienDV;
+
+        String tomTat = "Bàn: " + banDangChon.getTenBan() + "\n"
+                + "Giờ bắt đầu: " + formatNgayGio(hoaDonHienTai.getGioBatDau()) + "\n"
+                + "Giờ kết thúc: " + formatNgayGio(gioKetThuc) + "\n"
+                + "Thời gian chơi: " + soPhut + " phút\n"
+                + "Tiền bàn: " + formatTien(tienBan) + "\n"
+                + "Tiền dịch vụ: " + formatTien(tienDV) + "\n"
+                + "---------------------------\n"
+                + "TỔNG CỘNG: " + formatTien(tongTien);
+
+        int chon = JOptionPane.showConfirmDialog(this,
+                tomTat + "\n\nXác nhận thanh toán?",
+                "Xác nhận thanh toán", JOptionPane.YES_NO_OPTION);
+        if (chon != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        try {
+            boolean ok = hoaDonDAO.thanhToan(hoaDonHienTai.getMaHD(), banDangChon.getMaBan(), tienBan, tienDV);
+            if (ok) {
+                JOptionPane.showMessageDialog(this,
+                        "THANH TOÁN THÀNH CÔNG!\n\n" + tomTat,
+                        "Hóa đơn thanh toán", JOptionPane.INFORMATION_MESSAGE);
+                taiDuLieu();
+            } else {
+                JOptionPane.showMessageDialog(this,
+                        "Thanh toán thất bại (hóa đơn có thể đã được thanh toán)!",
+                        "Thông báo", JOptionPane.WARNING_MESSAGE);
+            }
+        } catch (SQLException e) {
+            JOptionPane.showMessageDialog(this,
+                    "Lỗi khi thanh toán: " + e.getMessage(),
+                    "Lỗi", JOptionPane.ERROR_MESSAGE);
+        }
     }
 
     /**
@@ -337,23 +797,23 @@ public class PhienChoiForm extends javax.swing.JPanel {
     }// </editor-fold>//GEN-END:initComponents
 
     private void btnTaiLaiActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnTaiLaiActionPerformed
-        // TODO (TV 5): Nạp danh sách bàn từ BanBiaDAO vào pnlSoDoBan và dịch vụ từ DichVuDAO vào cboDichVu
+        taiDuLieu();
     }//GEN-LAST:event_btnTaiLaiActionPerformed
 
     private void btnThemMonActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnThemMonActionPerformed
-        // TODO (TV 5): Kiểm tra số lượng, tồn kho và gọi HoaDonDAO.goiDichVu(...)
+        xuLyThemMon();
     }//GEN-LAST:event_btnThemMonActionPerformed
 
     private void btnXoaMonActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnXoaMonActionPerformed
-        // TODO (TV 5): Xóa món đang chọn trên tblChiTiet qua HoaDonDAO.xoaMon(...)
+        xuLyXoaMon();
     }//GEN-LAST:event_btnXoaMonActionPerformed
 
     private void btnMoBanActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnMoBanActionPerformed
-        // TODO (TV 5): Gọi HoaDonDAO.moBan(...) và đổi màu nút bàn sang DANG_CHOI
+        xuLyMoBan();
     }//GEN-LAST:event_btnMoBanActionPerformed
 
     private void btnThanhToanActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnThanhToanActionPerformed
-        // TODO (TV 5): Tính tiền giờ + tiền dịch vụ, gọi HoaDonDAO.thanhToan(...), hiển thị tóm tắt hóa đơn
+        xuLyThanhToan();
     }//GEN-LAST:event_btnThanhToanActionPerformed
 
     public static void main(String[] args) {
